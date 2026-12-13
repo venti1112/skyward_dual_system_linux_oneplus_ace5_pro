@@ -66,8 +66,23 @@ jobs:
             kmod e2fsprogs android-sdk-libsparse-utils \
             qemu-user qemu-user-binfmt \
             ubuntu-keyring meson ninja-build pkgconf glslang-tools libwayland-bin \
+            libxml2-dev libexpat1-dev libffi-dev \
             python3-mako python3-yaml python3-packaging \
             git sudo util-linux tar gpgv zstd zip
+      # Mesa 26.2 asks for wayland-scanner 1.26; the 26.04 package is older.
+      - name: Build the wayland scanner Mesa needs
+        run: |
+          if wayland-scanner --version 2>&1 | grep -q '1\.26'; then
+            exit 0
+          fi
+          curl -fsSL https://archive.ubuntu.com/ubuntu/pool/main/w/wayland/wayland_1.26.0.orig.tar.xz -o /tmp/wayland.tar.xz
+          tar -C /tmp -xf /tmp/wayland.tar.xz
+          cd /tmp/wayland-1.26.0
+          meson setup build --prefix=/usr/local -Ddocumentation=false -Dtests=false
+          ninja -C build
+          sudo meson install -C build
+          sudo ldconfig
+          wayland-scanner --version
       # build.py makes the rootfs by running the ARM64 binaries through
       # binfmt, and stops unless the registration carries the F flag.
       - name: Check the ARM64 binfmt registration
