@@ -414,6 +414,8 @@ def prepare_rootfs(spec_path):
             raise FileNotFoundError(root)
     else:
         root.mkdir(parents=True, exist_ok=True)
+        # The chroot's / must be root's, or polkit's postinst refuses the tree.
+        os.chown(root, 0, 0)
         provision(root, spec)
     sync_rootfs_kernel_payload(root, spec)
     make_image(root, spec)
