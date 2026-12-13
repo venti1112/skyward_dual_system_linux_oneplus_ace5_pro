@@ -27,6 +27,9 @@
 #include <linux/proc_fs.h>
 #include <linux/memblock.h>
 #include <linux/of_fdt.h>
+#include <linux/of.h>
+#include <linux/libfdt.h>
+#include <linux/string.h>
 #include <linux/efi.h>
 #include <linux/psci.h>
 #include <linux/sched/task.h>
@@ -167,14 +170,80 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+#ifdef CONFIG_BUILTIN_DTB
+/* Room for the tree linked into the kernel, kept writable for early fixups. */
+static u8 builtin_dtb[512 * 1024] __aligned(8);
+
+/*
+ * The tree the Android bootloader passes describes the vendor kernel's
+ * machine, not this one; this kernel carries its own. Its initrd is still
+ * the one the bootloader loaded, and only its tree says where that is.
+ */
+static bool __init fdt_is_builtin_dtb(void *fdt)
+{
+	int chosen = fdt_path_offset(fdt, "/chosen");
+
+	return chosen >= 0 &&
+	       fdt_getprop(fdt, chosen, "linux,hummer-mainline", NULL) != NULL;
+}
+
+static void __init fdt_take_initrd(void *fdt)
+{
+	int chosen = fdt_path_offset(fdt, "/chosen");
+	const __be32 *prop;
+	u64 start, end;
+	int len;
+
+	if (chosen < 0)
+		return;
+	prop = fdt_getprop(fdt, chosen, "linux,initrd-start", &len);
+	if (!prop || len % 4)
+		return;
+	start = of_read_number(prop, len / 4);
+	prop = fdt_getprop(fdt, chosen, "linux,initrd-end", &len);
+	if (!prop || len % 4)
+		return;
+	end = of_read_number(prop, len / 4);
+	if (start >= end)
+		return;
+	phys_initrd_start = start;
+	phys_initrd_size = end - start;
+	/* The bootloader may have put the initrd outside our memory nodes. */
+	memblock_add(start, end - start);
+	pr_info("Initrd at 0x%llx..0x%llx, as the bootloader describes it\n",
+		start, end);
+}
+#endif
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
+	bool builtin = false;
 	const char *name;
 
 	if (dt_virt)
 		memblock_reserve(dt_phys, size);
+
+#ifdef CONFIG_BUILTIN_DTB
+	if (!dt_virt || !fdt_is_builtin_dtb(dt_virt)) {
+		int treesize = fdt_totalsize(__dtb_start);
+
+		if (fdt_check_header(__dtb_start) || treesize > sizeof(builtin_dtb)) {
+			pr_crit("The built-in device tree is invalid or too large (%d bytes)\n",
+				treesize);
+			while (true)
+				cpu_relax();
+		}
+		if (dt_virt)
+			fdt_take_initrd(dt_virt);
+		memcpy(builtin_dtb, __dtb_start, treesize);
+		dt_virt = builtin_dtb;
+		dt_phys = __pa_symbol(builtin_dtb);
+		size = treesize;
+		builtin = true;
+	}
+#endif
 
 	/*
 	 * dt_virt is a fixmap address, hence __pa(dt_virt) can't be used.
@@ -197,7 +266,8 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	}
 
 	/* Early fixups are done, map the FDT as read-only now */
-	fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
+	if (!builtin)
+		fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
 
 	name = of_flat_dt_get_machine_name();
 	if (!name)

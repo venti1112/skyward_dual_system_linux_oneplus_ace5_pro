@@ -142,20 +142,72 @@ static int protect_other_partitions(const char *device)
     return 0;
 }
 
+/*
+ * A system installed beside the installed one keeps its root in an area of
+ * the data partition; Skyward puts its program that lays the area out as a
+ * block device in the initrd, and prints the node it made there.
+ */
+static int skyward_root(char device[PATH_MAX])
+{
+    struct stat st;
+    int fds[2];
+    pid_t child;
+    int status = 0;
+    size_t length = 0;
+
+    if (stat("/skyward/map", &st) || !S_ISREG(st.st_mode) || !(st.st_mode & 0111))
+        return -1;
+    if (pipe(fds))
+        return -1;
+    child = fork();
+    if (child < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    if (child == 0) {
+        close(fds[0]);
+        if (dup2(fds[1], STDOUT_FILENO) < 0)
+            _exit(127);
+        close(fds[1]);
+        execl("/skyward/map", "map", (char *)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    while (length + 1 < PATH_MAX) {
+        ssize_t count = read(fds[0], device + length, 1);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0 || device[length] == '\n')
+            break;
+        length++;
+    }
+    close(fds[0]);
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    device[length] = 0;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) || !length ||
+        device[0] != '/' || stat(device, &st) || !S_ISBLK(st.st_mode))
+        return -1;
+    return 0;
+}
+
 static int prepare_ufs_root(void)
 {
     char device[PATH_MAX];
-    if (find_ufs_root(device))
-        return -1;
-    if (protect_other_partitions(device))
-        return -1;
+    int skyward = skyward_root(device) == 0;
+    if (!skyward) {
+        if (find_ufs_root(device))
+            return -1;
+        if (protect_other_partitions(device))
+            return -1;
+    }
     directory("/ubuntu");
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) ||
         mount(device, "/ubuntu", "ext4", MS_NOATIME, "errors=remount-ro"))
         return -1;
-    directory("/run/firmware");
-    if (mount("/lib/firmware", "/run/firmware", NULL, MS_BIND, NULL) ||
-        write_text("/sys/module/firmware_class/parameters/path", "/run/firmware"))
+    /* The firmware loader reads its files from the initramfs' root. */
+    directory("/lib/firmware");
+    if (mount("/ubuntu/lib/firmware", "/lib/firmware", NULL, MS_BIND | MS_RDONLY, NULL))
         return -1;
     const char *paths[] = {"/dev", "/proc", "/sys", "/run"};
     for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {

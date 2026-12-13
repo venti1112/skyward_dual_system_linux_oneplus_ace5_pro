@@ -212,6 +212,10 @@ SECTIONS
 	/* everything from this point to __init_begin will be marked RO NX */
 	RO_DATA(PAGE_SIZE)
 
+	.dtb.init.rodata : {
+		KERNEL_DTB()
+	}
+
 	HYPERVISOR_RODATA_SECTIONS
 
 	.got : { *(.got) }

@@ -100,18 +100,20 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(int(capacity) % int(block), 0)
             self.assertRegex(name, r'^sd[a-z]$')
 
-    def test_bundle_roundtrip(self):
-        images = [b'kernel-image', b'device-tree', b'initramfs']
-        bundle = build.make_bundle(*images, '26.11.1')
-        header = build.validate_header(bundle)
-        self.assertEqual(header['build_id'], '26.11.1')
-        for name, expected in zip(['image', 'dtb', 'initrd'], images):
-            start = header[name + '_offset']
-            self.assertEqual(bundle[start:start + header[name + '_size']], expected)
-        broken = bytearray(bundle)
-        struct.pack_into('<I', broken, 0, 0)
-        with self.assertRaises(ValueError):
-            build.validate_header(broken)
+    def test_android_boot_images(self):
+        cmdline = 'console=tty0 rdinit=/init'
+        boot = build.android_boot_image(b'kernel-image', b'', cmdline)
+        self.assertEqual(boot[:8], b'ANDROID!')
+        kernel_size, ramdisk_size = struct.unpack_from('<II', boot, 8)
+        self.assertEqual((kernel_size, ramdisk_size), (len(b'kernel-image'), 0))
+        self.assertEqual(struct.unpack_from('<I', boot, 20)[0], 1584)
+        self.assertEqual(struct.unpack_from('<I', boot, 40)[0], 4)
+        self.assertEqual(boot[44:44 + len(cmdline)], cmdline.encode())
+        self.assertEqual(boot[4096:4096 + kernel_size], b'kernel-image')
+        init_boot = build.android_boot_image(b'', b'initramfs', '')
+        kernel_size, ramdisk_size = struct.unpack_from('<II', init_boot, 8)
+        self.assertEqual((kernel_size, ramdisk_size), (0, len(b'initramfs')))
+        self.assertEqual(init_boot[4096:4096 + ramdisk_size], b'initramfs')
         for value in ['', '../bad', 'with space', 'x' * 64]:
             with self.assertRaises(ValueError):
                 build.validate_build_id(value)
@@ -203,7 +205,7 @@ class BuildTests(unittest.TestCase):
             'arch/arm64/boot/Image': b'image',
             'arch/arm64/boot/dts/qcom/sm8750-oneplus-hummer.dtb': b'dtb',
             'include/config/kernel.release': b'test-release\n',
-            '.config': b'CONFIG_EXT4_FS=y\nCONFIG_EFI_STUB=y\nCONFIG_EFI_PARTITION=y\n',
+            '.config': b'CONFIG_EXT4_FS=y\nCONFIG_BUILTIN_DTB=y\nCONFIG_EFI_PARTITION=y\n',
             'modules.order': b'drivers/test.o\n', 'drivers/test.ko': b'module',
             'modules.builtin': b'', 'modules.builtin.modinfo': b''}.items():
             path = kernel / name
@@ -213,10 +215,6 @@ class BuildTests(unittest.TestCase):
         (source / 'init').mkdir(parents=True)
         (source / 'init/modules.txt').write_text('drivers/test.ko\n')
         config = (ROOT / 'cfg.toml').read_text().replace('kernel = "out/kernel"', 'kernel = "' + str(kernel) + '"')
-        for name in ['uefi_image', 'uefi_fd', 'boot_shim']:
-            path = base / name
-            path.write_bytes(b'firmware')
-            config = re.sub(r'^' + name + r' = .*$', name + ' = "' + str(path) + '"', config, flags=re.M)
         downloads = out / 'downloads'
         downloads.mkdir()
         base_name = build.tomllib.loads(config)['ubuntu']['base_file']
@@ -271,8 +269,7 @@ class BuildTests(unittest.TestCase):
              patch.object(build.subprocess, 'run', side_effect=fake_command), \
              patch.object(build.subprocess, 'Popen', FakeProcess), \
              patch.object(build.subprocess, 'check_output', return_value='test-release SMP'), \
-             patch.object(build, 'load_firmware'), patch.object(build, 'build_kernel') as compile_kernel, \
-             patch.object(build, 'pack_boot', side_effect=lambda *a: a[-1].write_bytes(b'boot')), \
+             patch.object(build, 'build_kernel') as compile_kernel, \
              patch.object(build, 'make_cpio', return_value=b'cpio'), \
              patch.object(build, 'stage_wifi_firmware'), patch.object(build, 'stage_bt_firmware'), \
              patch.object(build, 'stage_gpu_firmware'), patch.object(build.shutil, 'copy2'):

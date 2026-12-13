@@ -1,0 +1,234 @@
+name: Package Linux as a Skyward second system
+
+# Skyward, the recovery in venti1112/skyward-hummer, installs a second system
+# beside the one in the phone's own partitions from a zip holding
+# system.toml, boot.img, rootfs.img and, for a system that brings its own
+# first ramdisk, init_boot.img. This workflow builds the kernel, Mesa and the
+# Ubuntu Desktop root filesystem, then packs them for the Ace 5 Pro with the
+# Android boot convention: the kernel in boot.img, the initramfs in
+# init_boot.img, and the root filesystem image rooted where Skyward installs
+# it.
+#
+# The package is handed out on the run. A tag publishes that build as a
+# release, and so does a run started by hand with the box ticked. GitHub
+# limits a release asset to 2 GiB, so a package past that is split into
+# parts, which `cat` back into one file before Skyward installs it.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish the package as a release
+        type: boolean
+        default: false
+      version:
+        description: "Version to name the package (default: the tag, or today)"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  # The phone this repository builds for.
+  DEVICE: hummer
+
+jobs:
+  system:
+    name: Build Ubuntu and pack the second system
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      name: ${{ steps.pack.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+      # The kernel, the rootfs cache and the image have to fit at once; the
+      # tools the image ships with are not needed here.
+      - name: Make room for the root filesystem image
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo apt-get clean
+          df -h
+      - name: Install the build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            clang lld llvm \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \
+            kmod e2fsprogs android-sdk-libsparse-utils \
+            qemu-user qemu-user-binfmt \
+            ubuntu-keyring meson ninja-build pkgconf glslang-tools libwayland-bin \
+            python3-mako python3-yaml python3-packaging \
+            git sudo util-linux tar gpgv zstd zip
+      # build.py makes the rootfs by running the ARM64 binaries through
+      # binfmt, and stops unless the registration carries the F flag.
+      - name: Check the ARM64 binfmt registration
+        run: |
+          if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc || true
+            sudo update-binfmts --enable qemu-aarch64 || true
+          fi
+          if ! grep -q 'flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64; then
+            echo "::error::qemu-aarch64 is not registered with the F flag"
+            cat /proc/sys/fs/binfmt_misc/qemu-aarch64 || true
+            exit 1
+          fi
+          qemu-aarch64 --version
+      # A tag names the version; a run started by hand names it where the
+      # box asks for one, and a build from anywhere else is of today.
+      - name: Read the version the package is of
+        id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="$GITHUB_REF_NAME"
+          elif [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+          else
+            version="$(date -u +%Y.%m.%d)"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$'; then
+            echo "::error::the version is not 1 to 32 characters of A-Za-z0-9._-: $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Test the build entry
+        run: python3 -B tools/testing/ace5pro/test_build.py
+      - name: Build the kernel, the root filesystem and the boot images
+        env:
+          BUILD_ID: ${{ steps.version.outputs.version }}
+        run: |
+          python3 build.py -j "$(nproc)" -b "$BUILD_ID"
+          test -f "out/${BUILD_ID,,}/boot.img"
+          test -f "out/${BUILD_ID,,}/init_boot.img"
+      # Skyward's package holds the manifest, the kernel in boot.img, the
+      # first ramdisk in init_boot.img, and the root filesystem's image.
+      - name: Pack the second system
+        id: pack
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          dir="out/${VERSION,,}"
+          ubuntu=$(python3 -c 'import tomllib; print(tomllib.load(open("cfg.toml", "rb"))["ubuntu"]["version"])')
+          name="ubuntu-$VERSION-hummer"
+          minimum=$(stat -c %s "$dir/rootfs.img")
+          init_boot_size=$(stat -c %s "$dir/init_boot.img")
+          if [ "$init_boot_size" -gt 6500000 ]; then
+            echo "::warning::init_boot.img is $init_boot_size bytes; the phone's init_boot partition is 8 MiB and Skyward appends its map program to this ramdisk"
+          fi
+          cat > "$dir/system.toml" <<EOF
+          id = "ubuntu"
+          name = "Ubuntu $ubuntu"
+          version = "$VERSION"
+          filesystem = "ext4"
+          init = "/sbin/init"
+          minimum = $minimum
+          EOF
+          # The parts Skyward reads are at the zip's root, as it looks them
+          # up by name; init_boot.img is the system's own first ramdisk.
+          (cd "$dir" && zip -1 -q "$GITHUB_WORKSPACE/$name.zip" \
+            system.toml boot.img init_boot.img rootfs.img)
+          python3 - "$name.zip" <<'PY'
+          import pathlib
+          import struct
+          import sys
+          import tomllib
+          import uuid
+          import zipfile
+
+          package = pathlib.Path(sys.argv[1])
+          config = tomllib.load(open("cfg.toml", "rb"))
+          with zipfile.ZipFile(package) as archive:
+              names = set(archive.namelist())
+              assert names == {"system.toml", "boot.img", "init_boot.img", "rootfs.img"}, names
+              manifest = tomllib.loads(archive.read("system.toml").decode())
+              assert manifest["id"] == "ubuntu", manifest
+              assert manifest["filesystem"] == "ext4", manifest
+              assert manifest["init"] == "/sbin/init", manifest
+              assert 1 <= len(manifest["id"]) <= 32, manifest
+              assert 1 <= len(manifest["name"].strip()) <= 32, manifest
+              assert len(manifest["version"]) <= 32, manifest
+              assert manifest["minimum"] == archive.getinfo("rootfs.img").file_size, manifest
+              for name, kernel_size, ramdisk_size in [
+                  ("boot.img", 1, 0),
+                  ("init_boot.img", 0, 1),
+              ]:
+                  with archive.open(name) as image:
+                      header = image.read(44)
+                      assert header[:8] == b"ANDROID!", f"{name} is no Android boot image"
+                      got_kernel, got_ramdisk = struct.unpack_from("<II", header, 8)
+                      got_version, = struct.unpack_from("<I", header, 40)
+                      assert got_version == 4, f"{name} is not Android header v4"
+                      assert (got_kernel >= kernel_size) and (got_ramdisk >= ramdisk_size), name
+              with archive.open("rootfs.img") as image:
+                  image.seek(1080)
+                  assert image.read(2) == b"\x53\xef", "rootfs.img is no ext4 image"
+                  image.seek(1128)
+                  assert image.read(16) == uuid.UUID(config["rootfs"]["uuid"]).bytes, "the root image's UUID is not cfg.toml's"
+          print(f"{package.name}: {package.stat().st_size} bytes, checked")
+          PY
+          sha256sum "$name.zip" > SHA256SUMS
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          ls -lh "$name.zip" SHA256SUMS
+      # What only packed the image need not go on with it.
+      - name: Drop the build caches
+        run: |
+          rm -rf out/ubuntu-rootfs out/apt-archives out/downloads out/src out/mesa out/modules-*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: |
+            ${{ steps.pack.outputs.name }}.zip
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish the package
+    needs: [system]
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.system.outputs.name }}
+          path: images
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.system.outputs.version }}
+          NAME: ${{ needs.system.outputs.name }}
+        run: |
+          set -euo pipefail
+          cd images
+          sha256sum --check SHA256SUMS
+          case "$VERSION" in
+            v*) tag="$VERSION" ;;
+            *) tag="v$VERSION" ;;
+          esac
+          zip=$(ls *.zip)
+          if [ "$(stat -c %s "$zip")" -gt 2000000000 ]; then
+            split -b 1900M -d -a 2 "$zip" "$zip.part-"
+            rm "$zip"
+            sha256sum "$NAME.zip".part-* > PARTS.sha256
+            note="The package is past what one release asset may hold, so it is split. Recombine it with: cat $NAME.zip.part-* > $NAME.zip, then check SHA256SUMS."
+          else
+            note="The second system's package for Skyward: install it from the Install page."
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" images/* --clobber
+            gh release edit "$tag" --notes "$note"
+          else
+            gh release create "$tag" --title "$tag" --notes "$note" images/*
+          fi

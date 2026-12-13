@@ -109,6 +109,7 @@ tags
 /vmlinuz
 x509.genkey
 
+!.github/
 /__pycache__/
 /arch/*/include/generated/
 /debian/

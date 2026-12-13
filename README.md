@@ -2,7 +2,7 @@
 
 OnePlus Ace 5 Pro / PKR110（`hummer`，Qualcomm SM8750）的 Linux 适配与系统镜像构建工程。内核基于 Linux v7.2.9，保留完整上游源码树，并包含配套启动程序、固件、Mesa 修改和系统镜像构建功能。
 
-当前系统配置为 Ubuntu 26.10 ARM64。UEFI 仍由独立仓库维护，本工程读取已编译的 UEFI，生成包含 UEFI、Linux 内核、DTB 和 initramfs 的 Android `boot.img`。构建脚本不连接或刷写手机。
+当前系统配置为 Ubuntu 26.10 ARM64。启动镜像按 Android 的分区约定制作：内核（内建 hummer DTB）放在 `boot.img`，initramfs 放在 `init_boot.img`。构建脚本不连接或刷写手机。
 
 ## 工程结构
 
@@ -10,7 +10,7 @@ OnePlus Ace 5 Pro / PKR110（`hummer`，Qualcomm SM8750）的 Linux 适配与系
 | --- | --- |
 | `arch`、`drivers`、`sound` 等 | 内核源码及设备适配，保留上游目录结构 |
 | `build.py` | 统一的内核、系统和 boot 构建入口 |
-| `cfg.toml` | 系统版本、内核和 UEFI 输入、分区 UUID 及本地化配置 |
+| `cfg.toml` | 系统版本、内核输入、分区 UUID 及本地化配置 |
 | `dev/init` | initramfs 启动和硬件探测源码、模块清单、UFS 容量校验数据 |
 | `dev/mesa` | 固定上游版本、修改源码、ARM64 依赖清单与 Mesa 打包工具 |
 | `dev/qcom-adsp` | ADSP 固件 |
@@ -42,26 +42,11 @@ sudo apt install git gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64
 
 内核使用 `ARCH=arm64 LLVM=1 LLVM_IAS=1`，需要 PATH 中可用的 `clang`、`ld.lld` 和 `llvm-*`；原内核工程使用 Clang/LLD 22.1.8 验证。完整 rootfs 构建需要联网、sudo 权限，以及启用且带 `F` 标志的 ARM64 binfmt 注册。`-nr` 不制作 rootfs、不下载系统包，但仍需要 `aarch64-linux-gnu-gcc`、`depmod`、`modinfo` 和 `llvm-strip` 来构建 initramfs 并暂存模块。
 
-### UEFI 输入
+### 启动镜像与 DTB
 
-将 [UEFI 仓库](https://github.com/AnyLaySys/uefi_oneplus_ace5_pro) 放在本仓库同级的 `uefi_oneplus_ace5_pro` 目录，并先生成对应的 RELEASE 产物：
+`oneplus_ace5_pro_defconfig` 启用 `CONFIG_BUILTIN_DTB`，把 `arch/arm64/boot/dts/qcom/sm8750-oneplus-hummer.dtb` 链进内核 Image。启动时内核优先使用这份内建 DTB：Android bootloader 传下来的是 vendor_boot + dtbo 的 downstream 设备树，与主线不兼容；内核只从那份树里读取 `linux,initrd-start/end`，把 bootloader 已装入内存的 initrd 接管过来。
 
-```bash
-cd ../uefi_oneplus_ace5_pro
-python3 build_uefi.py -d hummer -r RELEASE
-cd ../linux_oneplus_ace5_pro
-```
-
-UEFI 工具链和依赖按其仓库说明准备。`cfg.toml` 默认读取：
-
-```text
-out/kernel
-../uefi_oneplus_ace5_pro/hummer.img
-../uefi_oneplus_ace5_pro/Build/hummerPkg/RELEASE_CLANGPDB/FV/HUMMER_UEFI.fd
-../uefi_oneplus_ace5_pro/BootShim/BootShim.bin
-```
-
-内核路径相对于本仓库；UEFI 的 boot 模板、FD 与 BootShim 必须来自同一次匹配的构建，打包前会核对。`build.py` 不编译 UEFI；修改 UEFI 后需先在其仓库重新编译。
+`boot.img` 使用 Android v4 头，只放内核；`init_boot.img` 使用同样的头，只放 `initramfs.cpio.gz`。Skyward 安装第二系统时会把它自己的 `/skyward/map` 追加到 init_boot 的 ramdisk；initramfs 启动后调用它，把 data 分区里的根区域映射成块设备并挂载。没有该程序时（例如单独刷入本工程镜像）仍按 UUID 扫描 UFS 分区找根。
 
 ## 构建方式
 
@@ -74,7 +59,7 @@ python3 build.py
 python3 build.py -j 8
 ```
 
-先编译内核、hummer DTB 和模块，再构建 Mesa、配置 Ubuntu rootfs、生成 initramfs，输出 boot、ext4 rootfs 和供 fastboot 使用的 Android sparse rootfs。
+先编译内核、hummer DTB 和模块，再构建 Mesa、配置 Ubuntu rootfs、生成 initramfs，输出 boot、init_boot、ext4 rootfs 和供 fastboot 使用的 Android sparse rootfs。
 
 默认 rootfs 缓存为 `out/ubuntu-rootfs`。不存在时创建并配置；已存在且包含包数据库时同步当前模块和配套数据后重新生成镜像，并非每次清空缓存重装系统。默认系统版本、Ubuntu Base 下载地址和校验值以 `cfg.toml` 为准，当前配置的 Base 来源为 26.10 beta。
 
@@ -86,7 +71,7 @@ python3 build.py -k -j 8
 python3 build.py -k --out out/debug
 ```
 
-`-k` 只编译内核、DTB 和模块，不读取 `cfg.toml`，不需要 UEFI 或 rootfs 输入。默认输出为 `out/kernel`。
+`-k` 只编译内核、DTB 和模块，不读取 `cfg.toml`，不需要 rootfs 输入。默认输出为 `out/kernel`。
 
 全新输出目录会自动应用 `oneplus_ace5_pro_defconfig`；已有 `.config` 则保留，并执行 `olddefconfig` 更新配置。无需再手动初始化设备 defconfig。
 
@@ -96,9 +81,9 @@ python3 build.py -k --out out/debug
 python3 build.py -nr
 ```
 
-`-nr` / `--no-rootfs`：**复用已经编译好的内核、DTB 和模块，不调用内核编译**，只制作 initramfs 并打包 boot。不生成 rootfs，也不要求存在 rootfs 缓存。
+`-nr` / `--no-rootfs`：**复用已经编译好的内核、DTB 和模块，不调用内核编译**，只制作 initramfs 并打包 boot 与 init_boot。不生成 rootfs，也不要求存在 rootfs 缓存。
 
-因此修改内核后先运行 `python3 build.py -k`，再运行 `python3 build.py -nr`。只修改 UEFI 时，先重编 UEFI，再运行 `-nr`。
+因此修改内核后先运行 `python3 build.py -k`，再运行 `python3 build.py -nr`。
 
 ### 复用指定 rootfs
 
@@ -150,9 +135,9 @@ out/kernel/Module.symvers
 out/kernel/.config
 ```
 
-完整镜像构建包含 `boot.img`、`initramfs.cpio.gz`、`rootfs.img`、`rootfs-fastboot.img`、`packages.tsv`、`manifest.json`、`SHA256SUMS` 和 `build.log`。`-nr` 不生成 rootfs 及其包清单。
+完整镜像构建包含 `boot.img`、`init_boot.img`、`initramfs.cpio.gz`、`rootfs.img`、`rootfs-fastboot.img`、`packages.tsv`、`manifest.json`、`SHA256SUMS` 和 `build.log`。`-nr` 不生成 rootfs 及其包清单。
 
-`out/latest` 指向最新成功的镜像构建，`out/boot.img` 等为快捷链接。仅打包 boot 时保留原有 rootfs 快捷链接的有效目标，不会把它们改指向没有 rootfs 的新目录。
+`out/latest` 指向最新成功的镜像构建，`out/boot.img`、`out/init_boot.img` 等为快捷链接。仅打包 boot 时保留原有 rootfs 快捷链接的有效目标，不会把它们改指向没有 rootfs 的新目录。
 
 生成的 rootfs 为 UFS 上持久化读写的 ext4，配置 UUID 和 label 由 `cfg.toml` 决定，默认自动扩展文件系统。首次登录使用 GNOME Initial Setup，不预置用户名或密码。镜像构建不会执行任何手机刷写操作。
 
@@ -215,8 +200,8 @@ python3 -B tools/testing/ace5pro/test_build.py
 
 当前 9 组回归覆盖参数与模式分派、构建锁、内核配置初始化/保留、路径约束、固件校验及 Git 可见性、UFS 数据格式、boot payload、全新/复用 rootfs 的模拟流程和输出链接。
 
-当前入口已实际完成 `-k` 内核构建和 `-nr` boot 打包，验证了内核、模块、UEFI 与 boot payload；目录命名调整前后生成的 initramfs 逐字节相同。完整 rootfs 流程只做了模拟测试，**尚未在当前入口重新制作完整 rootfs，也未对新镜像进行实机启动验证**。
+当前入口已实际完成 `-k` 内核构建和 `-nr` boot 打包，验证了内核、模块与 boot payload；目录命名调整前后生成的 initramfs 逐字节相同。完整 rootfs 流程只做了模拟测试，**尚未在当前入口重新制作完整 rootfs，也未对新镜像进行实机启动验证**。Android 规范启动（boot 内核 + init_boot initramfs + 内建 DTB）同样尚未实机验证。
 
 提交根目录构建文件、完整内核源码、`dev` 配套输入和回归测试。`out`、缓存及 Python 字节码不提交；必需的 `.bin` / `.elf` 已有 `dev` 范围的忽略例外，不应遗漏。许可证和来源记录随对应文件保存；校验清单不替代各文件的再分发授权。
 
-Windows on ARM 适配和 UEFI 分别在独立工程中维护。
+Windows on ARM 适配和 UEFI 分别在独立工程中维护；本工程的 Linux 启动镜像不依赖 UEFI。

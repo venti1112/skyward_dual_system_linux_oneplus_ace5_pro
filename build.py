@@ -16,7 +16,6 @@ import sys
 import tomllib
 import urllib.request
 import uuid
-import zlib
 
 
 ROOT = Path(__file__).resolve().parent
@@ -252,6 +251,7 @@ def sync_rootfs_kernel_payload(root, spec):
     stage_adsp_firmware(root)
     stage_audio_topology(root)
     stage_bt_firmware(root)
+    stage_gpu_firmware(root)
     package = root / 'tmp/mesa-sm8750.deb'
     shutil.copy2(BUILD / 'mesa/mesa-sm8750.deb', package)
     run('chroot', root, 'dpkg', '-i', '/tmp/mesa-sm8750.deb')
@@ -466,120 +466,38 @@ def make_cpio(root):
     return bytes(output)
 
 
-MAGIC = 0x5941504C
-VERSION = 1
-HEADER_SIZE = 128
-BUILD_ID_SIZE = 64
-HEADER_FORMAT = "<IIIIIIIIII64s6I"
+ANDROID_BOOT_MAGIC = b'ANDROID!'
+ANDROID_BOOT_HEADER_SIZE = 1584
+ANDROID_BOOT_PAGE = 4096
+ANDROID_BOOT_CMDLINE = (
+    'console=tty0 rdinit=/init loglevel=8 ignore_loglevel log_buf_len=4M '
+    'panic=0 cpuidle.off=1 clk_ignore_unused pd_ignore_unused '
+    'regulator_ignore_unused pstore.backend=ramoops '
+    'ufshcd_core.use_mcq_mode=0 fw_devlink=permissive efi=noruntime acpi=off '
+    'module_blacklist=qcom_battmgr'
+)
 
-def align(value, alignment=4096):
-    return (value + alignment - 1) & ~(alignment - 1)
+def android_boot_image(kernel, ramdisk, cmdline):
+    encoded = cmdline.encode('ascii')
+    if len(encoded) >= 1536:
+        raise ValueError('Android boot image cmdline is longer than 1535 bytes')
+    header = bytearray(ANDROID_BOOT_HEADER_SIZE)
+    struct.pack_into('<8sIIII', header, 0, ANDROID_BOOT_MAGIC, len(kernel),
+                     len(ramdisk), 0, ANDROID_BOOT_HEADER_SIZE)
+    struct.pack_into('<I', header, 40, 4)
+    header[44:44 + len(encoded)] = encoded
+    output = bytearray(header)
+    output.extend(bytes((-len(output)) % ANDROID_BOOT_PAGE))
+    output.extend(kernel)
+    if ramdisk:
+        output.extend(bytes((-len(output)) % ANDROID_BOOT_PAGE))
+        output.extend(ramdisk)
+    return bytes(output)
 
-def validate_header(data, available=None):
-    if available is None:
-        available = len(data)
-    if available < HEADER_SIZE or len(data) < HEADER_SIZE:
-        raise ValueError("payload shorter than header")
-    values = struct.unpack_from(HEADER_FORMAT, data, 0)
-    magic, version, header_size, total_size = values[:4]
-    if magic != MAGIC or version != VERSION:
-        raise ValueError("payload magic or version mismatch")
-    if header_size < HEADER_SIZE or header_size > total_size or total_size > available:
-        raise ValueError("payload header bounds invalid")
-    ranges = []
-    for name, offset, size in zip(("image", "dtb", "initrd"), values[4:10:2], values[5:10:2]):
-        if offset < header_size or offset > total_size or size > total_size - offset:
-            raise ValueError(f"{name} bounds invalid")
-        ranges.append((offset, offset + size, name))
-    for left, right in zip(sorted(ranges), sorted(ranges)[1:]):
-        if left[1] > right[0]:
-            raise ValueError("payload segments overlap")
-    build_id = values[10].split(b"\0", 1)[0].decode("ascii", "replace")
-    return {
-        "magic": magic,
-        "version": version,
-        "header_size": header_size,
-        "total_size": total_size,
-        "image_offset": values[4],
-        "image_size": values[5],
-        "dtb_offset": values[6],
-        "dtb_size": values[7],
-        "initrd_offset": values[8],
-        "initrd_size": values[9],
-        "build_id": build_id,
-    }
 
 def validate_build_id(build_id):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,62}', build_id):
         raise ValueError('Build ID must be ASCII [A-Za-z0-9._-], up to 63 characters')
-
-
-def make_bundle(image, dtb, initrd, build_id):
-    validate_build_id(build_id)
-    image_offset = align(HEADER_SIZE)
-    dtb_offset = align(image_offset + len(image))
-    initrd_offset = align(dtb_offset + len(dtb))
-    total_size = initrd_offset + len(initrd)
-    build_field = build_id.encode("ascii") + b"\0"
-    build_field = build_field.ljust(BUILD_ID_SIZE, b"\0")
-    header = struct.pack(
-        HEADER_FORMAT,
-        MAGIC,
-        VERSION,
-        HEADER_SIZE,
-        total_size,
-        image_offset,
-        len(image),
-        dtb_offset,
-        len(dtb),
-        initrd_offset,
-        len(initrd),
-        build_field,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    )
-    output = bytearray(total_size)
-    output[:HEADER_SIZE] = header
-    output[image_offset:image_offset + len(image)] = image
-    output[dtb_offset:dtb_offset + len(dtb)] = dtb
-    output[initrd_offset:initrd_offset + len(initrd)] = initrd
-    validate_header(output)
-    return bytes(output)
-
-
-def load_firmware(inputs):
-    template = inputs['uefi_image'].read_bytes()
-    if len(template) < 4096 or template[:8] != b'ANDROID!':
-        raise ValueError('Mu template is not an Android boot image')
-    kernel_size, ramdisk_size = struct.unpack_from('<II', template, 8)
-    if struct.unpack_from('<I', template, 40)[0] != 4 or struct.unpack_from('<I', template, 20)[0] != 1584:
-        raise ValueError('Mu template must use Android header v4')
-    ramdisk_end = align(align(4096 + kernel_size) + ramdisk_size)
-    signature = template[ramdisk_end:ramdisk_end + 4096]
-    if len(signature) != 4096:
-        raise ValueError('Mu template signature is incomplete')
-    stream = zlib.decompressobj(31)
-    decoded = stream.decompress(template[4096:4096 + kernel_size]) + stream.flush()
-    shim = inputs['boot_shim'].read_bytes()
-    firmware = inputs['uefi_fd'].read_bytes()
-    if decoded != shim + firmware:
-        raise ValueError('Mu image, BootShim and FD do not match; build Mu with -d hummer -r RELEASE first')
-    return template, shim, firmware, signature, stream.unused_data
-
-
-def pack_boot(image_path, dtb_path, initrd_path, build_id, inputs, destination):
-    bundle = make_bundle(image_path.read_bytes(), dtb_path.read_bytes(), initrd_path.read_bytes(), build_id)
-    template, shim, firmware, signature, trailer = load_firmware(inputs)
-    kernel = gzip.compress(shim + firmware + bundle, compresslevel=9, mtime=0) + trailer
-    header = bytearray(template[:4096])
-    struct.pack_into('<II', header, 8, len(kernel), 0)
-    boot = bytes(header) + kernel
-    boot += bytes(align(len(boot)) - len(boot)) + signature
-    destination.write_bytes(boot)
 
 
 def digest(path):
@@ -655,12 +573,13 @@ def build_images(args):
         if not registration.is_file() or 'enabled' not in registration.read_text() or 'F' not in registration.read_text().split('flags:')[-1].splitlines()[0]:
             raise ValueError('Enable qemu-user-binfmt with the F flag before building')
         subprocess.run(['sudo', '-v'], check=True)
-    for path in [image, dtb, inputs['uefi_image'], inputs['uefi_fd'], inputs['boot_shim']]:
+    for path in [image, dtb]:
         if not path.is_file():
             raise FileNotFoundError(path)
-    load_firmware(inputs)
+    if dtb.stat().st_size > 512 * 1024:
+        raise ValueError('Device tree is larger than the built-in copy in the kernel')
     kernel_config = (kernel / '.config').read_text()
-    for option in ['CONFIG_EXT4_FS=y', 'CONFIG_EFI_STUB=y', 'CONFIG_EFI_PARTITION=y']:
+    for option in ['CONFIG_EXT4_FS=y', 'CONFIG_BUILTIN_DTB=y', 'CONFIG_EFI_PARTITION=y']:
         if option not in kernel_config.splitlines():
             raise ValueError('Kernel missing ' + option)
     packages = ['sudo', 'curl', 'iputils-ping', 'systemd-resolved', 'systemd-timesyncd',
@@ -789,18 +708,16 @@ def build_images(args):
         for name in early_modules:
             shutil.copy2(modules / 'lib/modules' / release / 'kernel' / name, staging / 'modules' / Path(name).name)
         (staging / 'modules/load-order').write_text(''.join(Path(name).name + '\n' for name in early_modules))
-        stage_wifi_firmware(staging)
-        stage_bt_firmware(staging)
-        stage_gpu_firmware(staging)
         shutil.copy2(SOURCE / 'init/disks.txt', staging / 'reference/disks.txt')
         initrd = output / 'initramfs.cpio.gz'
         initrd.write_bytes(gzip.compress(make_cpio(staging), compresslevel=9, mtime=0))
-        stage('Packing the Mu + Linux boot image')
-        pack_boot(image, dtb, initrd, build_id, inputs, output / 'boot.img')
+        stage('Packing the kernel into boot.img and the initramfs into init_boot.img')
+        (output / 'boot.img').write_bytes(android_boot_image(image.read_bytes(), b'', ANDROID_BOOT_CMDLINE))
+        (output / 'init_boot.img').write_bytes(android_boot_image(b'', initrd.read_bytes(), ''))
         if not args.no_rootfs:
             stage('Converting rootfs to Android sparse format for fastboot')
             run('img2simg', output / 'rootfs.img', output / 'rootfs-fastboot.img', '4096')
-        files = ['boot.img', 'initramfs.cpio.gz']
+        files = ['boot.img', 'init_boot.img', 'initramfs.cpio.gz']
         if not args.no_rootfs:
             files += ['rootfs.img', 'rootfs-fastboot.img', 'packages.tsv']
         checksums = {name: digest(output / name) for name in files}
@@ -808,12 +725,13 @@ def build_images(args):
         manifest = {
             'build_id': build_id, 'status': 'HOST_BUILT_HARDWARE_NOT_TESTED',
             'ubuntu': ubuntu, 'kernel-release': release, 'root_uuid': config['rootfs']['uuid'],
+            'boot': {'image': 'boot.img', 'cmdline': ANDROID_BOOT_CMDLINE},
+            'init_boot': {'image': 'init_boot.img', 'ramdisk': 'initramfs.cpio.gz'},
             'root_mode': 'UFS ext4 read-write; persistent root filesystem',
             'root_auto_grow': True,
             'ufs_writes_enabled': True, 'esp_required': False,
             'kernel': {'path': str(image), 'sha256': digest(image)},
             'dtb': {'path': str(dtb), 'sha256': digest(dtb)},
-            'firmware': {name: {'path': str(path), 'sha256': digest(path)} for name, path in inputs.items() if name != 'kernel'},
             'modules': module_hashes if not args.no_rootfs else staged_module_hashes,
             'rootfs_cache': str(root_cache) if root_cache.is_dir() else None,
             'rootfs_built': not args.no_rootfs, 'outputs': checksums,
@@ -833,7 +751,7 @@ def build_images(args):
         latest = out_dir / 'latest'
         latest.unlink(missing_ok=True)
         latest.symlink_to(os.path.relpath(output, out_dir), target_is_directory=True)
-        link_names = ['boot.img', 'initramfs.cpio.gz', 'SHA256SUMS']
+        link_names = ['boot.img', 'init_boot.img', 'initramfs.cpio.gz', 'SHA256SUMS']
         if not args.no_rootfs:
             link_names += ['rootfs.img', 'rootfs-fastboot.img']
         for name in link_names:
@@ -849,9 +767,11 @@ def build_images(args):
             if not link.exists():
                 link.symlink_to(target)
         if args.no_rootfs:
-            stage(f'Built: {output / "boot.img"}\nNo rootfs generated.\nNo phone operation performed.')
+            stage(f'Built: {output / "boot.img"}\nBuilt: {output / "init_boot.img"}\n'
+                  f'No rootfs generated.\nNo phone operation performed.')
         else:
-            stage(f'Built: {output / "boot.img"}\nBuilt: {output / "rootfs.img"}\n'
+            stage(f'Built: {output / "boot.img"}\nBuilt: {output / "init_boot.img"}\n'
+                  f'Built: {output / "rootfs.img"}\n'
                   f'Built: {output / "rootfs-fastboot.img"}\nNo phone operation performed.')
     finally:
         log.close()

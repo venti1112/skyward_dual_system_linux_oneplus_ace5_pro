@@ -46,7 +46,8 @@
 	};
 
 	chosen {
-		bootargs = "acpi=off module_blacklist=qcom_battmgr";
+		bootargs = "console=tty0 rdinit=/init loglevel=8 ignore_loglevel log_buf_len=4M panic=0 cpuidle.off=1 clk_ignore_unused pd_ignore_unused regulator_ignore_unused pstore.backend=ramoops ufshcd_core.use_mcq_mode=0 fw_devlink=permissive efi=noruntime acpi=off module_blacklist=qcom_battmgr";
+		linux,hummer-mainline;
 	};
 
 	clocks {

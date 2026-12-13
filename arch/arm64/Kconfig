@@ -2510,6 +2510,24 @@ config DMI
 	  However, even with this option, the resultant kernel should
 	  continue to boot on existing non-UEFI platforms.
 
+config BUILTIN_DTB
+	bool "Use a device tree linked into the kernel"
+	depends on OF
+	select GENERIC_BUILTIN_DTB
+	help
+	  Link a device tree into the kernel image and use it in place of
+	  the tree the bootloader passes, for bootloaders that pass a tree
+	  meant for another kernel, as the Android bootloader does with the
+	  vendor tree. The initrd the bootloader describes in that tree is
+	  still used.
+
+config BUILTIN_DTB_NAME
+	string "Built-in device tree source"
+	depends on BUILTIN_DTB
+	help
+	  The device tree source to link in, without its suffix, relative
+	  to arch/arm64/boot/dts, such as qcom/sm8750-oneplus-hummer.
+
 endmenu # "Boot options"
 
 menu "Power management options"
