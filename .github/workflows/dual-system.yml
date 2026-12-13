@@ -72,15 +72,6 @@ jobs:
       # binfmt, and stops unless the registration carries the F flag.
       - name: Check the ARM64 binfmt registration
         run: |
-          if [ ! -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
-            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc || true
-            sudo update-binfmts --enable qemu-aarch64 || true
-          fi
-          if ! grep -q 'flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64 2>/dev/null; then
-            # The Ubuntu package registers without F; the build's chroot needs it.
-            sudo sh -c 'echo -1 > /proc/sys/fs/binfmt_misc/qemu-aarch64' 2>/dev/null || true
-            printf '%s\n' ':qemu-aarch64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/libexec/qemu-binfmt/aarch64-binfmt-P:POF' | sudo tee /proc/sys/fs/binfmt_misc/register >/dev/null
-          fi
           if ! grep -q 'flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64; then
             echo "::error::qemu-aarch64 is not registered with the F flag"
             cat /proc/sys/fs/binfmt_misc/qemu-aarch64 || true
