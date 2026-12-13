@@ -49,13 +49,13 @@ jobs:
       name: ${{ steps.pack.outputs.name }}
     steps:
       - uses: actions/checkout@v7
-      # The kernel, the rootfs cache and the image have to fit at once; the
-      # tools the image ships with are not needed here.
-      - name: Make room for the root filesystem image
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
-          sudo apt-get clean
-          df -h
+      # The kernel, the rootfs cache and the image have to fit at once; what
+      # this build does not use is removed. git stays, as Mesa is cloned.
+      - uses: rokibhasansagar/slimhub_actions@v25.42.5
+        with:
+          retain: "vcs"
+      - name: Show the room left
+        run: df -h
       - name: Install the build dependencies
         run: |
           sudo apt-get update
