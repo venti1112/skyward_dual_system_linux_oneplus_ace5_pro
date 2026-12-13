@@ -43,7 +43,7 @@ env:
 jobs:
   system:
     name: Build Ubuntu and pack the second system
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.version.outputs.version }}
       name: ${{ steps.pack.outputs.name }}
@@ -202,7 +202,7 @@ jobs:
     name: Publish the package
     needs: [system]
     if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.release)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
