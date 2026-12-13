@@ -625,7 +625,15 @@ def build_images(args):
                     with urllib.request.urlopen(ubuntu['base_url'] + name, timeout=60) as source, temporary.open('wb') as target:
                         shutil.copyfileobj(source, target)
                     temporary.replace(path)
-            run('gpgv', '--keyring', '/usr/share/keyrings/ubuntu-cdimage-keyring.gpg',
+            # 26.04 ships the cdimage key under /etc/apt/trusted.gpg.d;
+            # 26.10 ships it under /usr/share/keyrings.
+            keyring = next((path for path in (
+                Path('/usr/share/keyrings/ubuntu-cdimage-keyring.gpg'),
+                Path('/etc/apt/trusted.gpg.d/ubuntu-keyring-2012-cdimage.gpg'),
+            ) if path.is_file()), None)
+            if keyring is None:
+                raise ValueError('ubuntu-keyring provides no cdimage keyring')
+            run('gpgv', '--keyring', keyring,
                 downloads / 'SHA256SUMS.gpg', downloads / 'SHA256SUMS')
             sums = {}
             for line in (downloads / 'SHA256SUMS').read_text().splitlines():
