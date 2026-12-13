@@ -159,6 +159,7 @@ class BuildTests(unittest.TestCase):
             spec_path.write_text(json.dumps(spec))
             calls = []
             with patch.object(build.os, 'geteuid', return_value=0), \
+                 patch.object(build.os, 'chown'), \
                  patch.object(build, 'provision', side_effect=lambda *a: calls.append('provision')), \
                  patch.object(build, 'sync_rootfs_kernel_payload', side_effect=lambda *a: calls.append('sync')), \
                  patch.object(build, 'make_image', side_effect=lambda *a: calls.append('image')):
