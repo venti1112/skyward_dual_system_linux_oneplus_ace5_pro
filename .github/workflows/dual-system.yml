@@ -10,11 +10,13 @@ name: Package Linux as a Skyward second system
 # it.
 #
 # The package is handed out on the run. A tag publishes that build as a
-# release, and so does a run started by hand with the box ticked. GitHub
+# release, and so does a run started by hand with the box ticked. Pushes to
+# android-dual-system build it too, while the port is being tested. GitHub
 # limits a release asset to 2 GiB, so a package past that is split into
 # parts, which `cat` back into one file before Skyward installs it.
 on:
   push:
+    branches: ["android-dual-system"]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
