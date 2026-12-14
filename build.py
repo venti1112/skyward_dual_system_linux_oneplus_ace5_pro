@@ -31,12 +31,93 @@ def stage_rootfs_tools(root):
     target.chmod(0o755)
 
 
+def enable_shell_extension(root):
+    mode = root / 'usr/share/gnome-shell/modes/ubuntu.json'
+    if not mode.is_file():
+        return
+    # Ubuntu enables its own extensions through the session mode.
+    settings = json.loads(mode.read_text())
+    extensions = settings.setdefault('enabledExtensions', [])
+    if SKYWARD_EXTENSION not in extensions:
+        extensions.append(SKYWARD_EXTENSION)
+    mode.write_text(json.dumps(settings, indent=4) + '\n')
+
+
+SKYWARD_EXTENSION = 'skyward@oneplus.ace5pro'
+
 ROOTFS_FILES = {
     'etc/gdm3/custom.conf': '[daemon]\nInitialSetupEnable=true\n',
     'etc/systemd/journald.conf.d/ace5pro.conf': '[Journal]\nStorage=persistent\nSystemMaxUse=128M\n',
     'etc/systemd/system.conf.d/ace5pro.conf': '[Manager]\nRuntimeWatchdogSec=0\nRebootWatchdogSec=0\n',
     'usr/lib/ace5pro/audio-ucm.batch': 'set _verb HiFi\nset _enadev Speaker\n',
     'usr/lib/ace5pro/preflight.sh': 'set -eu\ntrap \'result=$?; if [ "$result" -ne 0 ]; then printf "FAIL exit=%s\\n" "$result" > /run/userspace.status; fi\' EXIT\n. /etc/os-release\ntest "$ID" = ubuntu\ntest "$VERSION_ID" = 26.10\ntest "$(dpkg --print-architecture)" = arm64\ntest "$(uname -m)" = aarch64\ntest "$(uname -r)" = "$(cat /etc/ace5pro-kernel-release)"\ntest -x /usr/lib/systemd/systemd\ntest "$(cat /sys/module/ufshcd_core/parameters/use_mcq_mode)" = N\ntest "$(findmnt -n -o FSTYPE /)" = ext4\ncase ",$(findmnt -n -o OPTIONS /)," in *,rw,*) ;; *) exit 1 ;; esac\ngrep -qx \'WRITES=PERSISTENT\' /run/root-mode.txt\nstate=/var/lib/ace5pro\nmkdir -p "$state"\nprevious=none\nif test -f "$state/last-boot"; then previous=$(cat "$state/last-boot"); fi\ncurrent=$(cat /proc/sys/kernel/random/boot_id)\nprintf \'%s\\n\' "$current" > "$state/last-boot.new"\nsync -f "$state/last-boot.new"\ntest "$(cat "$state/last-boot.new")" = "$current"\nmv "$state/last-boot.new" "$state/last-boot"\nsync -f "$state"\nprintf \'PREVIOUS_BOOT=%s\\nCURRENT_BOOT=%s\\n\' "$previous" "$current" > /run/boot-persistence.txt\n{\n    printf \'UBUNTU_ID=%s\\nVERSION_ID=%s\\nCODENAME=%s\\n\' "$ID" "$VERSION_ID" "$VERSION_CODENAME"\n    printf \'ARCH=%s\\nKERNEL=%s\\n\' "$(dpkg --print-architecture)" "$(uname -r)"\n    printf \'UFS_WRITE_SYNC_READ=PASS\\nROOT_MODE=EXT4_RW\\n\'\n} > /run/ubuntu-info.txt\nprintf \'PASS\\n\' > /run/userspace.status\n',
+    'usr/share/gnome-shell/extensions/skyward@oneplus.ace5pro/metadata.json': '''{
+    "uuid": "skyward@oneplus.ace5pro",
+    "name": "Skyward 系统切换",
+    "description": "在电源菜单里加入“重启到 Android”和“重启到 Skyward”。",
+    "shell-version": ["51"],
+    "version": 1
+}
+''',
+    'usr/share/gnome-shell/extensions/skyward@oneplus.ace5pro/extension.js': '''import Gio from 'gi://Gio';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+const TOOL = '/usr/local/sbin/skyward-android';
+const ACTIONS = [
+    ['重启到 Android', []],
+    ['重启到 Recovery', ['--recovery']],
+    ['重启到 fastboot', ['--fastboot']],
+];
+
+export default class SkywardSwitch extends Extension {
+    enable() {
+        this._items = [];
+        const menu = this._powerMenu();
+        if (menu === null)
+            return;
+        for (const [label, args] of ACTIONS) {
+            this._items.push(menu.addAction(label, () => {
+                Main.panel.closeQuickSettings();
+                Gio.Subprocess.new(['pkexec', TOOL, ...args],
+                    Gio.SubprocessFlags.NONE);
+            }));
+        }
+    }
+
+    disable() {
+        for (const item of this._items)
+            item.destroy();
+        this._items = [];
+    }
+
+    // The machine's Power Off menu, which the quick settings' system
+    // indicator owns, or the quick settings menu where that is not found.
+    _powerMenu() {
+        const settings = Main.panel.statusArea.quickSettings;
+        return settings?._system?._systemItem?.menu ?? settings?.menu ?? null;
+    }
+}
+''',
+    'usr/share/polkit-1/actions/com.oneplus.ace5pro.skyward-android.policy': '''<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>OnePlus Ace 5 Pro</vendor>
+  <action id="com.oneplus.ace5pro.skyward-android">
+    <description>Start the installed Android system</description>
+    <message>Authentication is required to switch systems</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/sbin/skyward-android</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>
+''',
 }
 
 WIFI_FIRMWARE = {
@@ -61,7 +142,7 @@ def write(root, name, text, mode=0o644):
         raise ValueError(path)
     if path.is_symlink():
         path.unlink()
-    path.write_text(text)
+    path.write_text(text, encoding='utf-8')
     path.chmod(mode)
 
 
@@ -254,6 +335,7 @@ def sync_rootfs_kernel_payload(root, spec):
     for name, content in ROOTFS_FILES.items():
         write(root, name, content)
     stage_rootfs_tools(root)
+    enable_shell_extension(root)
     stage_wifi_firmware(root)
     stage_adsp_firmware(root)
     stage_audio_topology(root)
@@ -353,6 +435,7 @@ def provision(root, spec):
         for name, content in ROOTFS_FILES.items():
             write(root, name, content)
         stage_rootfs_tools(root)
+        enable_shell_extension(root)
         for name in ['etc/systemd/system-generators/systemd-gpt-auto-generator',
                      'etc/systemd/system/udisks2.service',
                      'etc/systemd/system/systemd-pstore.service']:

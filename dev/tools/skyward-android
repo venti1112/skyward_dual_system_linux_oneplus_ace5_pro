@@ -5,7 +5,9 @@ A switch is normally made by the recovery: it moves both systems' boot sets in
 and out of the slot's boot partitions. The recovery runs on the kernel the slot
 holds, and this system's kernel cannot run it, so the installed system's boot
 set is put back here instead, from the store Skyward keeps in the data
-partition and describes in /metadata.
+partition and describes in /metadata. The recovery is then asked for the
+switch in misc, so that it writes its own record of which system holds the
+slot.
 """
 import argparse
 import hashlib
@@ -20,6 +22,10 @@ DEVICE = "skyward-restore"
 # Every area starts with a header, and the store's three entries follow it.
 HEADER = 4096
 CHUNK = 1 << 20
+# The bootloader message at the start of misc, as Android lays it out.
+MESSAGE = 2048
+COMMAND = slice(0, 32)
+RECOVERY = slice(64, 832)
 
 
 def partition(label):
@@ -91,15 +97,93 @@ def write(store, offset, length, target):
         os.fsync(destination.fileno())
 
 
+def request_recovery(switch_to):
+    """Leave the request for the recovery in misc, as Android does for its own.
+
+    With `switch_to` the recovery goes straight over to that system, which is
+    also what makes it write its own record of which system holds the slot;
+    without it the recovery comes up and the user picks.
+    """
+    node = partition("misc")
+    command = b"boot-recovery"
+    args = b"" if switch_to is None else f"recovery\n--switch_system={switch_to}\n".encode()
+    if len(args) >= RECOVERY.stop - RECOVERY.start:
+        raise SystemExit("skyward-android: the request does not fit in misc")
+    with open(node, "r+b", buffering=0) as misc:
+        message = bytearray(misc.read(MESSAGE))
+        if len(message) != MESSAGE:
+            raise SystemExit("skyward-android: misc is shorter than a bootloader message")
+        message[COMMAND] = command.ljust(COMMAND.stop, b"\0")
+        message[RECOVERY] = args.ljust(RECOVERY.stop - RECOVERY.start, b"\0")
+        misc.seek(0)
+        misc.write(message)
+        os.fsync(misc.fileno())
+
+
+# The bootloader reads the reason Android leaves in the PMIC's SDAM: bits 1..7
+# of the byte at 0x48, 0x01 for the recovery and 0x02 for its fastboot. Writing
+# it is what makes `hummer-reboot bootloader` reach fastboot on this board.
+SDAM_DEVICES = "/sys/bus/nvmem/devices"
+SDAM_NODE = "7100"
+SDAM_REASON = 0x48
+RECOVERY_REASON = 0x01
+BOOTLOADER_REASON = 0x02
+
+
+def sdam():
+    for name in sorted(os.listdir(SDAM_DEVICES)):
+        base = os.path.join(SDAM_DEVICES, name)
+        node = os.path.join(base, "of_node")
+        if os.path.islink(node) and SDAM_NODE in os.path.realpath(node):
+            return base
+    return None
+
+
+def leave_reason(code):
+    """Leave the reason the bootloader reads, saying whether it was left."""
+    base = sdam()
+    if base is None:
+        return False
+    try:
+        with open(os.path.join(base, "force_ro"), "w") as lock:
+            lock.write("0")
+    except OSError:
+        pass
+    with open(os.path.join(base, "nvmem"), "r+b", buffering=0) as memory:
+        memory.seek(SDAM_REASON)
+        memory.write(bytes([code << 1]))
+        os.fsync(memory.fileno())
+    return True
+
+
+def restart():
+    subprocess.run(["systemctl", "reboot"])
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Put the installed system's boot images back and restart into it.")
     parser.add_argument("--check", action="store_true",
                         help="read the store and compare it with the state, writing nothing")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--recovery", action="store_true",
+                        help="come up in the recovery and pick there instead of switching")
+    target.add_argument("--fastboot", action="store_true",
+                        help="restart into the bootloader's fastboot")
     parser.add_argument("--no-reboot", action="store_true", help="leave the phone running")
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("skyward-android: root is needed")
+    if args.no_reboot and args.fastboot:
+        parser.error("--fastboot restarts the phone, so --no-reboot cannot be given")
+
+    # fastboot is the bootloader's own, reached with no kernel of the slot's.
+    if args.fastboot:
+        if not leave_reason(BOOTLOADER_REASON):
+            raise SystemExit("skyward-android: this kernel shows no SDAM to leave "
+                             "the fastboot request in")
+        restart()
+        return 0
 
     mount_metadata()
     with open(STATE, "rb") as state_file:
@@ -108,7 +192,11 @@ def main():
     if not occupied:
         print("skyward-android: the slot already holds the installed system")
         if not args.no_reboot:
-            subprocess.run(["systemctl", "reboot"])
+            if args.recovery:
+                request_recovery(None)
+            else:
+                request_recovery("installed")
+            restart()
         return
     saved = state.get("saved")
     if saved is None:
@@ -140,8 +228,17 @@ def main():
     os.sync()
     subprocess.run(["dmsetup", "remove", "--retry", DEVICE], stderr=subprocess.DEVNULL)
     subprocess.run(["umount", METADATA], stderr=subprocess.DEVNULL)
-    if not args.no_reboot:
-        subprocess.run(["systemctl", "reboot"])
+    if args.no_reboot:
+        print("skyward-android: the phone is left running")
+        return 0
+    if args.recovery:
+        # The reason sends the bootloader to the recovery; where the kernel
+        # cannot leave it, the request in misc does the same.
+        if not leave_reason(RECOVERY_REASON):
+            request_recovery(None)
+    else:
+        request_recovery("installed")
+    restart()
     return 0
 
 

@@ -199,12 +199,19 @@ Skyward 把两套系统的 boot set 轮流写进**同一个槽位**的 `boot` / 
 所以只要本系统的内核占着 `boot`，`boot-recovery`、`fastboot reboot recovery` 都起不来 Skyward（Android 用户态跑不到主线内核上），必须由 Linux 侧把原厂的 boot set 写回分区。镜像里的 `/usr/local/sbin/skyward-android` 做这件事：
 
 ```bash
-sudo skyward-android --check   # 只读：挂 /metadata 并核对 store 里的镜像与记录的 SHA-256
-sudo skyward-android           # 写回 boot<slot> / init_boot<slot> 并重启进原系统
+sudo skyward-android --check    # 只读：挂 /metadata 并核对 store 里的镜像与记录的 SHA-256
+sudo skyward-android            # 写回原厂 boot set，再让 Skyward 自己完成切换并重启进 Android
+sudo skyward-android --recovery # 写回后停在 Skyward 的菜单，由用户自己选
 sudo skyward-android --no-reboot
 ```
 
 它按 `/metadata/skyward/systems.toml` 里的 `store.area.extents` 用 dm-linear 映射 data 分区中的 store，取出 `saved.entry` 那一条（原厂 boot.img + init_boot.img），校验两个 SHA-256 后才写入 `occupied` 指向的槽位。因此需要内核能挂 f2fs（本配置已启用 `CONFIG_F2FS_FS`）——只读挂载 `/metadata`，data 分区本身不挂载、不经过 f2fs。
+
+写完之后默认往 `misc` 里留 `boot-recovery --switch_system=installed`：此时 `boot` 已经是原厂内核，Skyward 的 recovery 能正常启动，由它执行切换并更新自己的 `occupied` / `written`，所以下次进 Skyward 不会再显示“当前系统是 Ubuntu”。`--recovery` 只留 `boot-recovery`，进菜单不直接切换。
+
+GNOME 的电源菜单里也有三项：重启到 Android、重启到 Recovery、重启到 fastboot（扩展 `skyward@oneplus.ace5pro`，由 `modes/ubuntu.json` 启用，polkit 允许当前活动用户免密执行该工具）。登录界面不加载它：GDM 跑的是另一个 shell 实例和 gdm session mode。
+
+进 fastboot 不走 reboot reason——主线内核的复位走 PSCI，不携带原因，实测 ABL 直接起槽位。ABL 读的是 pmk8550 SDAM（0x7100）偏移 `0x48` 那个字节的 bits[7:1]：`0x01` 是 recovery、`0x02` 是 fastboot，所以工具直接写这颗 nvmem（`CONFIG_NVMEM_SPMI_SDAM`）再正常关机，与 `hummer-reboot bootloader` 同一套做法。`--recovery` 先写回原厂 boot set（recovery 需要用槽位里的内核），再用同一个原因进 recovery 菜单。
 
 ## 验证与源码保存
 
