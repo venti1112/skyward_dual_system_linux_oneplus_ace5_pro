@@ -243,6 +243,8 @@ class BuildTests(unittest.TestCase):
                 Path(spec['package_manifest']).write_text('test-package\t1\tarm64\n')
             elif command[0] == 'img2simg':
                 Path(command[2]).write_bytes(b'sparse-rootfs')
+            elif command[0] == 'lz4':
+                return subprocess.CompletedProcess(command, 0, stdout=b'\x02\x21\x4c\x18')
             return subprocess.CompletedProcess(command, 0)
         class FakeProcess:
             def __init__(self, command, **kwargs):

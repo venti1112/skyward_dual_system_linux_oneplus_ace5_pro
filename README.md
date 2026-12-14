@@ -37,7 +37,7 @@ sudo apt install build-essential clang llvm lld bc bison flex libssl-dev libelf-
 完整系统构建额外需要 ARM64 交叉工具链、rootfs 和 Mesa 打包依赖：
 
 ```bash
-sudo apt install git gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross kmod e2fsprogs android-sdk-libsparse-utils qemu-user qemu-user-binfmt ubuntu-keyring meson ninja-build pkgconf glslang-tools libwayland-bin python3-mako python3-yaml python3-packaging sudo util-linux tar gpgv
+sudo apt install git gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross kmod e2fsprogs android-sdk-libsparse-utils qemu-user qemu-user-binfmt ubuntu-keyring meson ninja-build pkgconf glslang-tools libwayland-bin python3-mako python3-yaml python3-packaging sudo util-linux tar gpgv lz4
 ```
 
 内核使用 `ARCH=arm64 LLVM=1 LLVM_IAS=1`，需要 PATH 中可用的 `clang`、`ld.lld` 和 `llvm-*`；原内核工程使用 Clang/LLD 22.1.8 验证。完整 rootfs 构建需要联网、sudo 权限，以及启用且带 `F` 标志的 ARM64 binfmt 注册。`-nr` 不制作 rootfs、不下载系统包，但仍需要 `aarch64-linux-gnu-gcc`、`depmod`、`modinfo` 和 `llvm-strip` 来构建 initramfs 并暂存模块。
@@ -46,7 +46,7 @@ sudo apt install git gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64
 
 `oneplus_ace5_pro_defconfig` 启用 `CONFIG_BUILTIN_DTB`，把 `arch/arm64/boot/dts/qcom/sm8750-oneplus-hummer.dtb` 链进内核 Image。启动时内核优先使用这份内建 DTB：Android bootloader 传下来的是 vendor_boot + dtbo 的 downstream 设备树，与主线不兼容；内核只从那份树里读取 `linux,initrd-start/end`，把 bootloader 已装入内存的 initrd 接管过来。
 
-`boot.img` 使用 Android v4 头，只放内核；`init_boot.img` 使用同样的头，只放 `initramfs.cpio.gz`。Skyward 安装第二系统时会把它自己的 `/skyward/map` 追加到 init_boot 的 ramdisk；initramfs 启动后调用它，把 data 分区里的根区域映射成块设备并挂载。没有该程序时（例如单独刷入本工程镜像）仍按 UUID 扫描 UFS 分区找根。
+`boot.img` 使用 Android v4 头，只放内核；`init_boot.img` 使用同样的头，只放 LZ4 压缩的 `initramfs.cpio.lz4`，与手机原厂 init_boot 的 ramdisk 格式一致。Skyward 安装第二系统时会把它自己的 `/skyward/map` 追加到 init_boot 的 ramdisk；initramfs 启动后调用它，把 data 分区里的根区域映射成块设备并挂载。没有该程序时（例如单独刷入本工程镜像）仍按 UUID 扫描 UFS 分区找根。
 
 ## 构建方式
 
@@ -135,7 +135,7 @@ out/kernel/Module.symvers
 out/kernel/.config
 ```
 
-完整镜像构建包含 `boot.img`、`init_boot.img`、`initramfs.cpio.gz`、`rootfs.img`、`rootfs-fastboot.img`、`packages.tsv`、`manifest.json`、`SHA256SUMS` 和 `build.log`。`-nr` 不生成 rootfs 及其包清单。
+完整镜像构建包含 `boot.img`、`init_boot.img`、`initramfs.cpio.lz4`、`rootfs.img`、`rootfs-fastboot.img`、`packages.tsv`、`manifest.json`、`SHA256SUMS` 和 `build.log`。`-nr` 不生成 rootfs 及其包清单。
 
 `out/latest` 指向最新成功的镜像构建，`out/boot.img`、`out/init_boot.img` 等为快捷链接。仅打包 boot 时保留原有 rootfs 快捷链接的有效目标，不会把它们改指向没有 rootfs 的新目录。
 

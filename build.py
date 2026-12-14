@@ -2,7 +2,6 @@
 import argparse
 import datetime
 import fcntl
-import gzip
 import hashlib
 import json
 import os
@@ -471,6 +470,8 @@ def make_cpio(root):
 ANDROID_BOOT_MAGIC = b'ANDROID!'
 ANDROID_BOOT_HEADER_SIZE = 1584
 ANDROID_BOOT_PAGE = 4096
+# The OS version the phone's current init_boot carries (PKR110_17.0.0.102).
+ANDROID_OS_VERSION = 0x220001AB
 ANDROID_BOOT_CMDLINE = (
     'console=tty0 rdinit=/init loglevel=8 ignore_loglevel log_buf_len=4M '
     'panic=0 cpuidle.off=1 clk_ignore_unused pd_ignore_unused '
@@ -479,13 +480,13 @@ ANDROID_BOOT_CMDLINE = (
     'module_blacklist=qcom_battmgr'
 )
 
-def android_boot_image(kernel, ramdisk, cmdline):
+def android_boot_image(kernel, ramdisk, cmdline, os_version=0):
     encoded = cmdline.encode('ascii')
     if len(encoded) >= 1536:
         raise ValueError('Android boot image cmdline is longer than 1535 bytes')
     header = bytearray(ANDROID_BOOT_HEADER_SIZE)
     struct.pack_into('<8sIIII', header, 0, ANDROID_BOOT_MAGIC, len(kernel),
-                     len(ramdisk), 0, ANDROID_BOOT_HEADER_SIZE)
+                     len(ramdisk), os_version, ANDROID_BOOT_HEADER_SIZE)
     struct.pack_into('<I', header, 40, 4)
     header[44:44 + len(encoded)] = encoded
     output = bytearray(header)
@@ -719,15 +720,18 @@ def build_images(args):
             shutil.copy2(modules / 'lib/modules' / release / 'kernel' / name, staging / 'modules' / Path(name).name)
         (staging / 'modules/load-order').write_text(''.join(Path(name).name + '\n' for name in early_modules))
         shutil.copy2(SOURCE / 'init/disks.txt', staging / 'reference/disks.txt')
-        initrd = output / 'initramfs.cpio.gz'
-        initrd.write_bytes(gzip.compress(make_cpio(staging), compresslevel=9, mtime=0))
+        initrd = output / 'initramfs.cpio.lz4'
+        initrd.write_bytes(subprocess.run(
+            ['lz4', '-l', '-9', '-f', '-'], input=make_cpio(staging),
+            stdout=subprocess.PIPE, check=True).stdout)
         stage('Packing the kernel into boot.img and the initramfs into init_boot.img')
         (output / 'boot.img').write_bytes(android_boot_image(image.read_bytes(), b'', ANDROID_BOOT_CMDLINE))
-        (output / 'init_boot.img').write_bytes(android_boot_image(b'', initrd.read_bytes(), ''))
+        (output / 'init_boot.img').write_bytes(
+            android_boot_image(b'', initrd.read_bytes(), '', os_version=ANDROID_OS_VERSION))
         if not args.no_rootfs:
             stage('Converting rootfs to Android sparse format for fastboot')
             run('img2simg', output / 'rootfs.img', output / 'rootfs-fastboot.img', '4096')
-        files = ['boot.img', 'init_boot.img', 'initramfs.cpio.gz']
+        files = ['boot.img', 'init_boot.img', 'initramfs.cpio.lz4']
         if not args.no_rootfs:
             files += ['rootfs.img', 'rootfs-fastboot.img', 'packages.tsv']
         checksums = {name: digest(output / name) for name in files}
@@ -736,7 +740,7 @@ def build_images(args):
             'build_id': build_id, 'status': 'HOST_BUILT_HARDWARE_NOT_TESTED',
             'ubuntu': ubuntu, 'kernel-release': release, 'root_uuid': config['rootfs']['uuid'],
             'boot': {'image': 'boot.img', 'cmdline': ANDROID_BOOT_CMDLINE},
-            'init_boot': {'image': 'init_boot.img', 'ramdisk': 'initramfs.cpio.gz'},
+            'init_boot': {'image': 'init_boot.img', 'ramdisk': 'initramfs.cpio.lz4'},
             'root_mode': 'UFS ext4 read-write; persistent root filesystem',
             'root_auto_grow': True,
             'ufs_writes_enabled': True, 'esp_required': False,
@@ -761,7 +765,7 @@ def build_images(args):
         latest = out_dir / 'latest'
         latest.unlink(missing_ok=True)
         latest.symlink_to(os.path.relpath(output, out_dir), target_is_directory=True)
-        link_names = ['boot.img', 'init_boot.img', 'initramfs.cpio.gz', 'SHA256SUMS']
+        link_names = ['boot.img', 'init_boot.img', 'initramfs.cpio.lz4', 'SHA256SUMS']
         if not args.no_rootfs:
             link_names += ['rootfs.img', 'rootfs-fastboot.img']
         for name in link_names:

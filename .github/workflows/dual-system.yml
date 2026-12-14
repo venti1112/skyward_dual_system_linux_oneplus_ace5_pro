@@ -68,7 +68,7 @@ jobs:
             ubuntu-keyring meson ninja-build pkgconf glslang-tools libwayland-bin \
             libxml2-dev libexpat1-dev libffi-dev \
             python3-mako python3-yaml python3-packaging \
-            git sudo util-linux tar gpgv zstd zip
+            git sudo util-linux tar gpgv zstd zip lz4
       # Mesa 26.2 asks for wayland-scanner 1.26; the 26.04 package is older.
       - name: Build the wayland scanner Mesa needs
         run: |
