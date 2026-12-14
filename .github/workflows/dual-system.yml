@@ -194,7 +194,8 @@ jobs:
       # What only packed the image need not go on with it.
       - name: Drop the build caches
         run: |
-          rm -rf out/ubuntu-rootfs out/apt-archives out/downloads out/src out/mesa out/modules-*
+          sudo rm -rf out/ubuntu-rootfs out/apt-archives out/downloads out/src out/mesa out/modules-*
+          df -h
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pack.outputs.name }}
