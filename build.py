@@ -60,6 +60,7 @@ ROOTFS_FILES = {
 }
 ''',
     'usr/share/gnome-shell/extensions/skyward@oneplus.ace5pro/extension.js': '''import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -69,11 +70,41 @@ const ACTIONS = [
     ['重启到 Recovery', ['--recovery']],
     ['重启到 fastboot', ['--fastboot']],
 ];
+// The quick settings build their indicators asynchronously, so the Power Off
+// menu they own shows up a moment after the panel does.
+const WAIT_MS = 250;
+const WAIT_TRIES = 80;
 
 export default class SkywardSwitch extends Extension {
     enable() {
         this._items = [];
-        const menu = this._powerMenu();
+        this._tries = 0;
+        this._timeout = 0;
+        this._add();
+    }
+
+    disable() {
+        if (this._timeout) {
+            GLib.source_remove(this._timeout);
+            this._timeout = 0;
+        }
+        for (const item of this._items)
+            item.destroy();
+        this._items = [];
+    }
+
+    _add() {
+        const settings = Main.panel.statusArea.quickSettings;
+        const power = settings?._system?._systemItem?.menu ?? null;
+        if (power === null && this._tries++ < WAIT_TRIES) {
+            this._timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, WAIT_MS, () => {
+                this._timeout = 0;
+                this._add();
+                return GLib.SOURCE_REMOVE;
+            });
+            return;
+        }
+        const menu = power ?? settings?.menu ?? null;
         if (menu === null)
             return;
         for (const [label, args] of ACTIONS) {
@@ -83,19 +114,6 @@ export default class SkywardSwitch extends Extension {
                     Gio.SubprocessFlags.NONE);
             }));
         }
-    }
-
-    disable() {
-        for (const item of this._items)
-            item.destroy();
-        this._items = [];
-    }
-
-    // The machine's Power Off menu, which the quick settings' system
-    // indicator owns, or the quick settings menu where that is not found.
-    _powerMenu() {
-        const settings = Main.panel.statusArea.quickSettings;
-        return settings?._system?._systemItem?.menu ?? settings?.menu ?? null;
     }
 }
 ''',
