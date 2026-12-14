@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/klog.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -172,6 +171,14 @@ int main(int argc, char **argv)
     mount_fs("proc", "/proc", "proc");
     mount_fs("sysfs", "/sys", "sysfs");
     mount_fs("devtmpfs", "/dev", "devtmpfs");
+    int console = open("/dev/console", O_RDWR | O_NOCTTY);
+    if (console >= 0) {
+        for (int i = 0; i < 3; i++)
+            if (dup2(console, i) < 0)
+                break;
+        if (console > 2)
+            close(console);
+    }
     mount_fs("tmpfs", "/run", "tmpfs");
     mount_fs("tmpfs", "/tmp", "tmpfs");
     directory("/dev/pts");

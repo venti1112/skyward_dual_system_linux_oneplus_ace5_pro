@@ -171,6 +171,14 @@ static void __init smp_build_mpidr_hash(void)
 }
 
 #ifdef CONFIG_BUILTIN_DTB
+/*
+ * __dtb_start is emitted twice by the linker scripts and the later, empty
+ * one wins, so name the tree itself. DTC exports these for every built-in
+ * device tree.
+ */
+extern const u8 __dtb_sm8750_oneplus_hummer_begin[];
+extern const u8 __dtb_sm8750_oneplus_hummer_end[];
+
 /* Room for the tree linked into the kernel, kept writable for early fixups. */
 static u8 builtin_dtb[512 * 1024] __aligned(8);
 
@@ -227,17 +235,20 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 
 #ifdef CONFIG_BUILTIN_DTB
 	if (!dt_virt || !fdt_is_builtin_dtb(dt_virt)) {
-		int treesize = fdt_totalsize(__dtb_start);
+		int treesize = fdt_totalsize(__dtb_sm8750_oneplus_hummer_begin);
+		int linked = __dtb_sm8750_oneplus_hummer_end -
+			     __dtb_sm8750_oneplus_hummer_begin;
 
-		if (fdt_check_header(__dtb_start) || treesize > sizeof(builtin_dtb)) {
-			pr_crit("The built-in device tree is invalid or too large (%d bytes)\n",
-				treesize);
+		if (fdt_check_header(__dtb_sm8750_oneplus_hummer_begin) ||
+		    treesize > linked || treesize > sizeof(builtin_dtb)) {
+			pr_crit("The built-in device tree is invalid or too large (%d of %d bytes)\n",
+				treesize, linked);
 			while (true)
 				cpu_relax();
 		}
 		if (dt_virt)
 			fdt_take_initrd(dt_virt);
-		memcpy(builtin_dtb, __dtb_start, treesize);
+		memcpy(builtin_dtb, __dtb_sm8750_oneplus_hummer_begin, treesize);
 		dt_virt = builtin_dtb;
 		dt_phys = __pa_symbol(builtin_dtb);
 		size = treesize;

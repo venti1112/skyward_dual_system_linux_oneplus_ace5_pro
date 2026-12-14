@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Start the installed system at the next boot.
+
+A switch is normally made by the recovery: it moves both systems' boot sets in
+and out of the slot's boot partitions. The recovery runs on the kernel the slot
+holds, and this system's kernel cannot run it, so the installed system's boot
+set is put back here instead, from the store Skyward keeps in the data
+partition and describes in /metadata.
+"""
+import argparse
+import hashlib
+import os
+import subprocess
+import sys
+import tomllib
+
+STATE = "/metadata/skyward/systems.toml"
+METADATA = "/metadata"
+DEVICE = "skyward-restore"
+# Every area starts with a header, and the store's three entries follow it.
+HEADER = 4096
+CHUNK = 1 << 20
+
+
+def partition(label):
+    link = f"/dev/disk/by-partlabel/{label}"
+    if os.path.exists(link):
+        return os.path.realpath(link)
+    for entry in sorted(os.listdir("/sys/class/block")):
+        try:
+            with open(f"/sys/class/block/{entry}/uevent") as uevent:
+                fields = [line.strip() for line in uevent]
+        except OSError:
+            continue
+        if f"PARTNAME={label}" in fields:
+            return f"/dev/{entry}"
+    raise SystemExit(f"skyward-android: no partition named {label}")
+
+
+def mount_metadata():
+    if os.path.ismount(METADATA):
+        return
+    os.makedirs(METADATA, exist_ok=True)
+    # The phone formats it as f2fs; Skyward tries the same ways to read it.
+    subprocess.run(["mount", "-t", "f2fs", "-o", "ro", partition("metadata"), METADATA],
+                   check=True)
+
+
+def map_store(area):
+    node = partition(area["partition"])
+    stat = os.stat(node)
+    major, minor = os.major(stat.st_rdev), os.minor(stat.st_rdev)
+    lines = []
+    sector = 0
+    for offset, length in area["extents"]:
+        if offset % 512 or length % 512:
+            raise SystemExit("skyward-android: an area piece is not in whole sectors")
+        lines.append(f"{sector} {length // 512} linear {major}:{minor} {offset // 512}")
+        sector += length // 512
+    subprocess.run(["dmsetup", "remove", "--retry", DEVICE], stderr=subprocess.DEVNULL)
+    subprocess.run(["dmsetup", "create", "--readonly", DEVICE, "--table", "\n".join(lines)],
+                   check=True)
+    return f"/dev/mapper/{DEVICE}"
+
+
+def digest(store, offset, length):
+    sha = hashlib.sha256()
+    with open(store, "rb") as source:
+        source.seek(offset)
+        left = length
+        while left:
+            chunk = source.read(min(CHUNK, left))
+            if not chunk:
+                raise SystemExit("skyward-android: the store is shorter than its state says")
+            sha.update(chunk)
+            left -= len(chunk)
+    return sha.hexdigest()
+
+
+def write(store, offset, length, target):
+    with open(store, "rb") as source, open(target, "r+b", buffering=0) as destination:
+        source.seek(offset)
+        destination.seek(0)
+        left = length
+        while left:
+            chunk = source.read(min(CHUNK, left))
+            if not chunk:
+                raise SystemExit("skyward-android: the store ended early")
+            destination.write(chunk)
+            left -= len(chunk)
+        os.fsync(destination.fileno())
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Put the installed system's boot images back and restart into it.")
+    parser.add_argument("--check", action="store_true",
+                        help="read the store and compare it with the state, writing nothing")
+    parser.add_argument("--no-reboot", action="store_true", help="leave the phone running")
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        raise SystemExit("skyward-android: root is needed")
+
+    mount_metadata()
+    with open(STATE, "rb") as state_file:
+        state = tomllib.load(state_file)
+    occupied = state.get("occupied")
+    if not occupied:
+        print("skyward-android: the slot already holds the installed system")
+        if not args.no_reboot:
+            subprocess.run(["systemctl", "reboot"])
+        return
+    saved = state.get("saved")
+    if saved is None:
+        raise SystemExit("skyward-android: no installed system's boot set was saved")
+
+    store = state["store"]
+    suffix = occupied
+    device = map_store(store["area"])
+    base = HEADER + saved["entry"] * (store["boot"] + store["init_boot"])
+    parts = [
+        ("boot" + suffix, base, store["boot"], saved["boot"]),
+        ("init_boot" + suffix, base + store["boot"], store["init_boot"], saved["init_boot"]),
+    ]
+    # Both sums are read before anything is written, so a store that does not
+    # hold what the state names leaves the partitions as they are.
+    for label, offset, length, expected in parts:
+        found = digest(device, offset, length)
+        if found != expected:
+            raise SystemExit(f"skyward-android: {label} in the store is {found}, not {expected}")
+        print(f"skyward-android: {label} in the store matches its sum")
+    if args.check:
+        subprocess.run(["dmsetup", "remove", "--retry", DEVICE], stderr=subprocess.DEVNULL)
+        subprocess.run(["umount", METADATA], stderr=subprocess.DEVNULL)
+        return 0
+    for label, offset, length, _ in parts:
+        write(device, offset, length, partition(label))
+        print(f"skyward-android: {label} written")
+
+    os.sync()
+    subprocess.run(["dmsetup", "remove", "--retry", DEVICE], stderr=subprocess.DEVNULL)
+    subprocess.run(["umount", METADATA], stderr=subprocess.DEVNULL)
+    if not args.no_reboot:
+        subprocess.run(["systemctl", "reboot"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -24,6 +24,13 @@ OUTPUT = BUILD
 ROOTFS_CACHE = BUILD / 'ubuntu-rootfs'
 sys.dont_write_bytecode = True
 
+def stage_rootfs_tools(root):
+    target = root / 'usr/local/sbin/skyward-android'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(SOURCE / 'tools/skyward-android', target)
+    target.chmod(0o755)
+
+
 ROOTFS_FILES = {
     'etc/gdm3/custom.conf': '[daemon]\nInitialSetupEnable=true\n',
     'etc/systemd/journald.conf.d/ace5pro.conf': '[Journal]\nStorage=persistent\nSystemMaxUse=128M\n',
@@ -246,6 +253,7 @@ def sync_rootfs_kernel_payload(root, spec):
     plymouth_theme.symlink_to('/usr/share/plymouth/themes/spinner/spinner.plymouth')
     for name, content in ROOTFS_FILES.items():
         write(root, name, content)
+    stage_rootfs_tools(root)
     stage_wifi_firmware(root)
     stage_adsp_firmware(root)
     stage_audio_topology(root)
@@ -344,6 +352,7 @@ def provision(root, spec):
         write(root, 'etc/ace5pro-kernel-release', spec['release'] + '\n')
         for name, content in ROOTFS_FILES.items():
             write(root, name, content)
+        stage_rootfs_tools(root)
         for name in ['etc/systemd/system-generators/systemd-gpt-auto-generator',
                      'etc/systemd/system/udisks2.service',
                      'etc/systemd/system/systemd-pstore.service']:
@@ -474,10 +483,10 @@ ANDROID_BOOT_PAGE = 4096
 ANDROID_OS_VERSION = 0x220001AB
 ANDROID_BOOT_CMDLINE = (
     'console=tty0 rdinit=/init loglevel=8 ignore_loglevel log_buf_len=4M '
-    'panic=0 cpuidle.off=1 clk_ignore_unused pd_ignore_unused '
-    'regulator_ignore_unused pstore.backend=ramoops '
-    'ufshcd_core.use_mcq_mode=0 fw_devlink=permissive efi=noruntime acpi=off '
-    'module_blacklist=qcom_battmgr'
+    'cpuidle.off=1 clk_ignore_unused pd_ignore_unused '
+    'regulator_ignore_unused fw_devlink=permissive '
+    'ufshcd_core.use_mcq_mode=0 efi=noruntime acpi=off '
+    'nokaslr earlycon keep_bootcon'
 )
 
 def android_boot_image(kernel, ramdisk, cmdline, os_version=0):

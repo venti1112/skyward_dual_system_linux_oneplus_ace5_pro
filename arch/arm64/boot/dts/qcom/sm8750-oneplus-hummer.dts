@@ -46,8 +46,18 @@
 	};
 
 	chosen {
-		bootargs = "console=tty0 rdinit=/init loglevel=8 ignore_loglevel log_buf_len=4M panic=0 cpuidle.off=1 clk_ignore_unused pd_ignore_unused regulator_ignore_unused pstore.backend=ramoops ufshcd_core.use_mcq_mode=0 fw_devlink=permissive efi=noruntime acpi=off module_blacklist=qcom_battmgr";
+		bootargs = "console=tty0 rdinit=/init loglevel=8 ignore_loglevel log_buf_len=4M cpuidle.off=1 clk_ignore_unused pd_ignore_unused regulator_ignore_unused fw_devlink=permissive ufshcd_core.use_mcq_mode=0 efi=noruntime acpi=off nokaslr earlycon keep_bootcon";
+		stdout-path = "serial0:115200n8";
 		linux,hummer-mainline;
+	};
+
+	framebuffer@fc800000 {
+		compatible = "simple-framebuffer";
+		reg = <0x0 0xfc800000 0x0 0x2b00000>;
+		width = <1264>;
+		height = <2780>;
+		stride = <5056>;
+		format = "a8r8g8b8";
 	};
 
 	clocks {
@@ -362,7 +372,7 @@
 			no-map;
 		};
 
-		android_ramoops@880000000 {
+		android_ramoops: android_ramoops@880000000 {
 			reg = <0x8 0x80000000 0x0 0x240000>;
 			no-map;
 		};

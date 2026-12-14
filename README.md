@@ -192,6 +192,20 @@ python3 dev/mesa/build.py
 | 扬声器 | ✅ |
 | 麦克风 | ✅ |
 
+## 在 Android 与 Linux 之间切换
+
+Skyward 把两套系统的 boot set 轮流写进**同一个槽位**的 `boot` / `init_boot`：切到 Linux 时把原厂的写进 store、把本系统的写进分区；切回时反过来。执行切换的是 Skyward 的 recovery，而这块手机的 `recovery` 分区里没有内核（原厂和 Skyward 的镜像 `kernel_size` 都是 0），bootloader 会用 `boot` 分区的内核配它的 ramdisk 启动。
+
+所以只要本系统的内核占着 `boot`，`boot-recovery`、`fastboot reboot recovery` 都起不来 Skyward（Android 用户态跑不到主线内核上），必须由 Linux 侧把原厂的 boot set 写回分区。镜像里的 `/usr/local/sbin/skyward-android` 做这件事：
+
+```bash
+sudo skyward-android --check   # 只读：挂 /metadata 并核对 store 里的镜像与记录的 SHA-256
+sudo skyward-android           # 写回 boot<slot> / init_boot<slot> 并重启进原系统
+sudo skyward-android --no-reboot
+```
+
+它按 `/metadata/skyward/systems.toml` 里的 `store.area.extents` 用 dm-linear 映射 data 分区中的 store，取出 `saved.entry` 那一条（原厂 boot.img + init_boot.img），校验两个 SHA-256 后才写入 `occupied` 指向的槽位。因此需要内核能挂 f2fs（本配置已启用 `CONFIG_F2FS_FS`）——只读挂载 `/metadata`，data 分区本身不挂载、不经过 f2fs。
+
 ## 验证与源码保存
 
 ```bash
@@ -200,7 +214,9 @@ python3 -B tools/testing/ace5pro/test_build.py
 
 当前 9 组回归覆盖参数与模式分派、构建锁、内核配置初始化/保留、路径约束、固件校验及 Git 可见性、UFS 数据格式、boot payload、全新/复用 rootfs 的模拟流程和输出链接。
 
-当前入口已实际完成 `-k` 内核构建和 `-nr` boot 打包，验证了内核、模块与 boot payload；目录命名调整前后生成的 initramfs 逐字节相同。完整 rootfs 流程只做了模拟测试，**尚未在当前入口重新制作完整 rootfs，也未对新镜像进行实机启动验证**。Android 规范启动（boot 内核 + init_boot initramfs + 内建 DTB）同样尚未实机验证。
+当前入口已实际完成 `-k` 内核构建和 `-nr` boot 打包，验证了内核、模块与 boot payload；目录命名调整前后生成的 initramfs 逐字节相同。完整 rootfs 流程只做了模拟测试，本次实机使用的是 CI 构建的 rootfs 配本地编译的内核。
+
+实机已验证：Android 规范启动（boot 内核 + init_boot initramfs + 内建 DTB）、6 个 UFS LUN 全部枚举并匹配容量、Skyward 的 `/skyward/map` 映射出 ext4 根并以读写挂载、systemd 启动到图形界面、以及用 `skyward-android` 从 Linux 写回原厂 boot set 重启进 Android。`skyward-android` 在设备上以 `--check` 核对过 store 内容与回读的 SHA-256。
 
 提交根目录构建文件、完整内核源码、`dev` 配套输入和回归测试。`out`、缓存及 Python 字节码不提交；必需的 `.bin` / `.elf` 已有 `dev` 范围的忽略例外，不应遗漏。许可证和来源记录随对应文件保存；校验清单不替代各文件的再分发授权。
 

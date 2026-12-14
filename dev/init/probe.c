@@ -173,12 +173,6 @@ static int boolean_parameter(const char *path)
     return -1;
 }
 
-static int storage_parameters(void)
-{
-    int mcq = boolean_parameter("/sys/module/ufshcd_core/parameters/use_mcq_mode");
-    return mcq == 0;
-}
-
 static int whole_scsi_disk(const char *name)
 {
     return strlen(name) == 3 && name[0] == 's' && name[1] == 'd' && name[2] >= 'a' && name[2] <= 'z';
@@ -283,7 +277,11 @@ static int disk_count(void)
 int main(void)
 {
     int ufs_enabled = access("/modules/ufs-qcom.ko", R_OK) == 0;
-    if (ufs_enabled && !storage_parameters())
+    /*
+     * Only an explicitly enabled controller is refused; a kernel without the
+     * parameter cannot be in the stacked mode the firmware rejects.
+     */
+    if (ufs_enabled && boolean_parameter("/sys/module/ufshcd_core/parameters/use_mcq_mode") == 1)
         return 1;
     int events = watch_bind_events();
     if (load_plan()) {
